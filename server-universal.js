@@ -99,7 +99,9 @@ const MISSION_PROXIES = {
 };
 
 Object.entries(MISSION_PROXIES).forEach(([prefix, target]) => {
-  app.all(`${prefix}*`, (req, res) => {
+  // path-to-regexp v8 (bundled with Express 5) requires named wildcards,
+  // so a bare trailing '*' throws "Missing parameter name" at startup.
+  app.all(`${prefix}*splat`, (req, res) => {
     // If request is for /api/mission/status, we want to proxy to http://localhost:5000/status
     const targetUrl = req.url.replace(prefix, '') || '/';
     proxy.web(req, res, { target, ignorePath: true, changeOrigin: true, toProxy: true }, (err) => {
@@ -119,12 +121,29 @@ const HTML_ROUTES = {
   '/agi.ms': 'agi_cinematic_overlay.html',
   '/agi': 'agi_cinematic_overlay.html',
   '/agims': 'agi_cinematic_overlay.html',
-  '/datacentral-cloud-llc': 'agi_cinematic_overlay.html'
+  '/datacentral-cloud-llc': 'agi_cinematic_overlay.html',
+  '/leads': 'leads.html',
+  '/lead': 'leads.html',
+  '/demo': 'leads.html',
+  '/schedule-demo': 'leads.html',
+  '/contact-sales': 'leads.html'
 };
+
+// dotfiles: 'allow' avoids false 404s when the repo checkout path itself
+// contains a dot-segment (e.g. ".copilot"), which `send` otherwise treats
+// as a hidden file and rejects regardless of the actual target file.
+function sendFileSafe(res, filePath, onError) {
+  res.sendFile(filePath, { dotfiles: 'allow' }, (err) => {
+    if (err && !res.headersSent) {
+      if (onError) onError(err);
+      else res.status(err.status || 404).send('Not found');
+    }
+  });
+}
 
 Object.entries(HTML_ROUTES).forEach(([route, file]) => {
   app.get(route, (req, res) => {
-    res.sendFile(path.join(__dirname, file));
+    sendFileSafe(res, path.join(__dirname, file));
   });
 });
 
@@ -237,6 +256,82 @@ app.post('/api/restart', requireAdmin, (req, res) => {
   });
 });
 
+// Search API Endpoint
+app.get('/api/search', async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const searchKey = process.env.SEARCH_API_KEY || process.env.BING_SEARCH_API_KEY || process.env.GOOGLE_SEARCH_API_KEY;
+
+  if (!query) {
+    return res.status(400).json({ error: 'Query parameter q is required.' });
+  }
+
+  if (!searchKey) {
+    return res.json({
+      query,
+      status: 'mock',
+      results: [
+        { title: `Result for ${query}`, url: `https://networkbuster.net/search?q=${encodeURIComponent(query)}`, snippet: `Sample indexing result for '${query}' on NetworkBuster Neural OS.` }
+      ],
+      note: 'SEARCH_API_KEY is not set in environment. Set SEARCH_API_KEY or BING_SEARCH_API_KEY in .env for live web search.'
+    });
+  }
+
+  try {
+    const searchUrl = `https://api.bing.microsoft.com/v7.0/search?q=${encodeURIComponent(query)}`;
+    const apiRes = await fetch(searchUrl, {
+      headers: { 'Ocp-Apim-Subscription-Key': searchKey }
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status).json({ error: 'External Search API error' });
+    }
+    const data = await apiRes.json();
+    res.json({ query, status: 'live', results: data.webPages?.value || [] });
+  } catch (err) {
+    res.status(502).json({ error: 'Search request failed', details: err.message });
+  }
+});
+
+// Lead Submission Endpoint
+const universalLeadsStore = [];
+
+app.post('/api/leads', (req, res) => {
+  const { fullName, email, company, interest, teamSize, message } = req.body || {};
+
+  if (!fullName || !email || !company) {
+    return res.status(400).json({ error: 'Full name, work email, and company/organization are required.' });
+  }
+
+  const leadId = `LEAD-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 1000)}`;
+  const newLead = {
+    leadId,
+    fullName: String(fullName).trim(),
+    email: String(email).trim(),
+    company: String(company).trim(),
+    interest: String(interest || 'General AI Infrastructure').trim(),
+    teamSize: String(teamSize || 'Unspecified').trim(),
+    message: String(message || '').trim(),
+    status: 'new',
+    submittedAt: new Date().toISOString()
+  };
+
+  universalLeadsStore.push(newLead);
+  console.log(`📥 [DataCentral Lead Captured] ID: ${leadId} | Name: ${newLead.fullName} (${newLead.company}) | Email: ${newLead.email}`);
+
+  res.status(201).json({
+    status: 'success',
+    message: 'Lead inquiry recorded successfully.',
+    leadId,
+    timestamp: newLead.submittedAt
+  });
+});
+
+app.get('/api/leads', (req, res) => {
+  res.json({
+    count: universalLeadsStore.length,
+    leads: universalLeadsStore
+  });
+});
+
 // Get component status
 app.get('/api/components', (req, res) => {
   res.set('Cache-Control', 'public, max-age=10');
@@ -277,6 +372,7 @@ const staticPaths = [
   { prefix: '/blog', dir: 'blog' },
   { prefix: '/dashboard', dir: 'dashboard/dist' },
   { prefix: '/overlay', dir: 'challengerepo/real-time-overlay/dist' },
+  { prefix: '/cloud-code', dir: 'cloud-code/dist' },
   { prefix: '/', dir: 'web-app' }
 ];
 
@@ -296,19 +392,24 @@ const challengeOverlayPath = path.join(__dirname, 'challengerepo/real-time-overl
 
 // Preciseliens Visualizations
 app.get('/cinematic', (req, res) => {
-  res.sendFile(path.join(__dirname, 'preciseliens_cinematic.html'));
+  sendFileSafe(res, path.join(__dirname, 'preciseliens_cinematic.html'));
 });
 
 app.get('/marketplace', (req, res) => {
-  res.sendFile(path.join(__dirname, 'MARKETPLACE_EXAMPLE.html'));
+  sendFileSafe(res, path.join(__dirname, 'MARKETPLACE_EXAMPLE.html'));
 });
 
 app.get('/tracking', (req, res) => {
-  res.sendFile(path.join(__dirname, 'world_tracking.html'));
+  sendFileSafe(res, path.join(__dirname, 'world_tracking.html'));
 });
 
 app.get('/worldview', (req, res) => {
-  res.sendFile(challengeOverlayPath);
+  sendFileSafe(res, challengeOverlayPath);
+});
+
+// Cloud-Code Console (Search-Console-style analytics: Performance, Income Tracker, Pages, Sitemaps, Links, Settings)
+app.get(['/cloud-code', '/console'], (req, res) => {
+  sendFileSafe(res, path.join(__dirname, 'cloud-code/dist/index.html'));
 });
 
 // AI Robot endpoint using Azure OpenAI (set AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_KEY, AZURE_OPENAI_DEPLOYMENT)
@@ -359,25 +460,19 @@ app.post('/api/robot', async (req, res) => {
 
 app.get(/^\/dashboard(.*)$/, (req, res) => {
   res.set('Cache-Control', 'public, max-age=3600');
-  res.sendFile(dashboardPath, (err) => {
-    if (err) {
-      res.status(404).json({ error: 'Dashboard not found' });
-    }
+  sendFileSafe(res, dashboardPath, () => {
+    res.status(404).json({ error: 'Dashboard not found' });
   });
 });
 
 // AI World / Overlay page
 app.get(/^\/overlay(.*)$/, (req, res) => {
   res.set('Cache-Control', 'public, max-age=3600');
-  res.sendFile(overlayPath, (err) => {
-    if (err) {
-      // Fallback to challenge repo version
-      res.sendFile(challengeOverlayPath, (err2) => {
-        if (err2) {
-          res.status(404).json({ error: 'Overlay not found' });
-        }
-      });
-    }
+  sendFileSafe(res, overlayPath, () => {
+    // Fallback to challenge repo version
+    sendFileSafe(res, challengeOverlayPath, () => {
+      res.status(404).json({ error: 'Overlay not found' });
+    });
   });
 });
 

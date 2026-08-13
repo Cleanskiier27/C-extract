@@ -28,7 +28,7 @@ const proxy = httpProxy.createProxyServer({});
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3000;
-const HOST = process.env.HOST || '192.168.68.54';
+const HOST = process.env.HOST || '0.0.0.0';
 const VITE_EXPRESS_DIST = path.join(__dirname, 'vite-express-cli', 'dist');
 
 // Trust Azure/ingress proxy
@@ -108,18 +108,39 @@ const HTML_ROUTES = {
   '/agi.ms': 'agi_cinematic_overlay.html',
   '/agi': 'agi_cinematic_overlay.html',
   '/agims': 'agi_cinematic_overlay.html',
-  '/datacentral-cloud-llc': 'agi_cinematic_overlay.html'
+  '/datacentral-cloud-llc': 'agi_cinematic_overlay.html',
+  '/leads': 'leads.html',
+  '/lead': 'leads.html',
+  '/demo': 'leads.html',
+  '/schedule-demo': 'leads.html',
+  '/contact-sales': 'leads.html'
 };
+
+// dotfiles: 'allow' avoids false 404s when the repo checkout path itself
+// contains a dot-segment (e.g. ".copilot"), which `send` otherwise treats
+// as a hidden file and rejects regardless of the actual target file.
+function sendFileSafe(res, filePath) {
+  res.sendFile(filePath, { dotfiles: 'allow' }, (err) => {
+    if (err && !res.headersSent) {
+      res.status(err.status || 404).send('Not found');
+    }
+  });
+}
 
 Object.entries(HTML_ROUTES).forEach(([route, file]) => {
   app.get(route, (req, res) => {
-    res.sendFile(path.join(__dirname, file));
+    sendFileSafe(res, path.join(__dirname, file));
   });
 });
 
 // Built Overlay World View
 app.get('/worldview', (req, res) => {
-  res.sendFile(path.join(__dirname, 'challengerepo/real-time-overlay/dist/index.html'));
+  sendFileSafe(res, path.join(__dirname, 'challengerepo/real-time-overlay/dist/index.html'));
+});
+
+// Cloud-Code Console (Search-Console-style analytics: Performance, Income Tracker, Pages, Sitemaps, Links, Settings)
+app.get(['/cloud-code', '/console'], (req, res) => {
+  sendFileSafe(res, path.join(__dirname, 'cloud-code/dist/index.html'));
 });
 
 // ============================================
@@ -269,6 +290,82 @@ app.post('/api/commands', (request, response) => {
   response.json({ result: `Command received: ${message}` });
 });
 
+// Lead Submission & Proposal Request Endpoint
+const leadsMemoryStore = [];
+
+app.post('/api/leads', (req, res) => {
+  const { fullName, email, company, interest, teamSize, message } = req.body || {};
+
+  if (!fullName || !email || !company) {
+    return res.status(400).json({ error: 'Full name, work email, and company/organization are required.' });
+  }
+
+  const leadId = `LEAD-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 1000)}`;
+  const newLead = {
+    leadId,
+    fullName: String(fullName).trim(),
+    email: String(email).trim(),
+    company: String(company).trim(),
+    interest: String(interest || 'General AI Infrastructure').trim(),
+    teamSize: String(teamSize || 'Unspecified').trim(),
+    message: String(message || '').trim(),
+    status: 'new',
+    submittedAt: new Date().toISOString()
+  };
+
+  leadsMemoryStore.push(newLead);
+  console.log(`📥 [DataCentral Lead Captured] ID: ${leadId} | Name: ${newLead.fullName} (${newLead.company}) | Email: ${newLead.email}`);
+
+  res.status(201).json({
+    status: 'success',
+    message: 'Lead inquiry recorded successfully.',
+    leadId,
+    timestamp: newLead.submittedAt
+  });
+});
+
+app.get('/api/leads', (req, res) => {
+  res.json({
+    count: leadsMemoryStore.length,
+    leads: leadsMemoryStore
+  });
+});
+
+// Search API Endpoint (supports SEARCH_API_KEY, BING_SEARCH_API_KEY, GOOGLE_SEARCH_API_KEY, YOUTUBE_API_KEY)
+app.get('/api/search', async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const searchKey = process.env.SEARCH_API_KEY || process.env.BING_SEARCH_API_KEY || process.env.GOOGLE_SEARCH_API_KEY;
+
+  if (!query) {
+    return res.status(400).json({ error: 'Query parameter q is required.' });
+  }
+
+  if (!searchKey) {
+    return res.json({
+      query,
+      status: 'mock',
+      results: [
+        { title: `Result for ${query}`, url: `https://networkbuster.net/search?q=${encodeURIComponent(query)}`, snippet: `Sample indexing result for '${query}' on NetworkBuster Neural OS.` }
+      ],
+      note: 'SEARCH_API_KEY is not set in environment. Set SEARCH_API_KEY or BING_SEARCH_API_KEY in .env for live web search.'
+    });
+  }
+
+  try {
+    const searchUrl = `https://api.bing.microsoft.com/v7.0/search?q=${encodeURIComponent(query)}`;
+    const apiRes = await fetch(searchUrl, {
+      headers: { 'Ocp-Apim-Subscription-Key': searchKey }
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status).json({ error: 'External Search API error' });
+    }
+    const data = await apiRes.json();
+    res.json({ query, status: 'live', results: data.webPages?.value || [] });
+  } catch (err) {
+    res.status(502).json({ error: 'Search request failed', details: err.message });
+  }
+});
+
 // ============================================
 // STATIC ASSETS & FALLBACKS
 // ============================================
@@ -276,6 +373,7 @@ app.post('/api/commands', (request, response) => {
 // Static file serving
 app.use('/overlay', express.static(path.join(__dirname, 'challengerepo/real-time-overlay/dist')));
 app.use('/dashboard', express.static(path.join(__dirname, 'dashboard/dist')));
+app.use('/cloud-code', express.static(path.join(__dirname, 'cloud-code/dist')));
 app.use(express.static(VITE_EXPRESS_DIST));
 app.use(express.static(path.join(__dirname, 'web-app')));
 app.use(express.static(__dirname)); // Serve root files as static if no route matches
